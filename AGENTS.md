@@ -421,6 +421,26 @@ All user-visible strings **must** go through `settingsync_gettext.lua` (aliased 
 - Record the KOReader revision, launch command, workflow and observed result. If the
   emulator cannot run, report the specific blocker and mark runtime testing unverified.
 
+## Publish every plugin release on GitHub
+
+Always publish a stable, public GitHub Release in `Cusanity/settingsync.koplugin`
+when a request changes the distributed plugin, unless the user explicitly opts out.
+Do this without waiting for a separate publication request. Changes confined to
+unpackaged files such as agent instructions do not need a new plugin version.
+
+1. Use the next unused semantic version (patch by default) in `_meta.lua` and
+   update the matching install checks. Never replace an existing tag or asset.
+2. Run the checks above, including the sibling KOReader emulator, plus
+   `python tests/install.py` and `python tests/webdav.py`. Build
+   `settingsync.koplugin-<version>.zip` outside the repository with
+   `python tests/package_plugin.py` and confirm its SHA-256 matches the tested ZIP.
+3. Commit and push the passing changes. Publish `v<version>` at that exact commit
+   as the latest GitHub Release with the installable ZIP, change summary, installation
+   instructions, verification limits and SHA-256.
+4. Verify the remote tag, latest release status and public ZIP download checksum.
+   Return the release and asset links. If blocked, report the failed step and what
+   remains unpublished or unverified.
+
 ## Change checklist for agents
 
 When editing diff logic in `settingsync_diff.lua`:
