@@ -27,8 +27,8 @@ msgstr "透過 WebDAV 跨裝置同步 KOReader 設定，支援逐項比對和選
 msgid "Sync now"
 msgstr "立即同步"
 
-msgid "Compares this device with the cloud and merges the differences automatically. If the same setting was changed in both places, you decide which version to keep."
-msgstr "將本裝置與雲端進行比較並自動合併差異。如果同一項設定在兩處都被修改，則由你決定保留哪個版本。"
+msgid "Compares this device with the cloud and merges the differences automatically. If a setting has different values on each side, you decide which version to keep."
+msgstr "將本裝置與雲端進行比較並自動合併差異。如果同一項設定在兩處的值不同，則由你決定保留哪個版本。"
 
 msgid "Cloud account: "
 msgstr "雲端帳戶："
@@ -116,21 +116,10 @@ msgstr " 項變更"
 msgid "Sync complete."
 msgstr "同步完成。"
 
-msgid "Sync complete. %d group(s) skipped."
-msgstr "同步完成。已跳過 %d 組。"
-
-msgid "Sync stopped. %d group(s) left unchanged."
-msgstr "同步已停止。%d 組未變更。"
-
-msgid "Failed to upload %s to cloud."
-msgstr "上傳 %s 至雲端失敗。"
+msgid "Sync stopped. %d uploaded, %d downloaded. %d group(s) still need review."
+msgstr "同步已停止。已上傳 %d 項，已下載 %d 項。還有 %d 個群組待檢查。"
 
 #: main.lua - quick sync
-msgid "Upload all local settings to cloud? This will overwrite cloud copies."
-msgstr "將所有本機設定上傳至雲端？這將覆蓋雲端副本。"
-
-msgid "Download all settings from cloud? This will overwrite local copies."
-msgstr "從雲端下載所有設定？這將覆蓋本機副本。"
 
 msgid "Push"
 msgstr "推送"
@@ -154,8 +143,8 @@ msgstr "所有內容均已是最新。"
 msgid "Sync complete: %d uploaded, %d downloaded."
 msgstr "同步完成：上傳 %d 項，下載 %d 項。"
 
-msgid "%d setting(s) were changed on both this device and the cloud.\n\nWhich version should be kept?"
-msgstr "有 %d 項設定在本裝置和雲端都被修改。\n\n應保留哪個版本？"
+msgid "%d setting(s) differ between this device and the cloud.\n\nWhich version should be kept?"
+msgstr "有 %d 項設定在本裝置和雲端的值不同。\n\n應保留哪個版本？"
 
 msgid "Keep this device"
 msgstr "保留本裝置"
@@ -442,8 +431,44 @@ msgstr "已安裝插件儲存在 settings/%s 中的全部設定，包括其中�
 msgid "Could not read the local file for %s. Skipping it."
 msgstr "無法讀取 %s 的本機檔案，已略過。"
 
-msgid "Could not read the local file for %s. Nothing was changed."
-msgstr "無法讀取 %s 的本機檔案，未做任何變更。"
-
 msgid "Some downloaded settings live in files KOReader already has open. Restart to apply them — otherwise they will be overwritten when you exit."
 msgstr "部分下載的設定位於 KOReader 已開啟的檔案中。請重新啟動以套用——否則結束時它們會被覆寫。"
+
+msgid "Enter a device name without slashes or control characters. Avoid . and .."
+msgstr "請輸入不含斜線或控制字元的裝置名稱，不能使用 . 或 ..。"
+
+msgid "Choose a WebDAV account and folder to sync settings."
+msgstr "請選擇 WebDAV 帳號和資料夾以同步設定。"
+
+msgid "Could not list devices. Check your connection and account."
+msgstr "無法列出裝置。請檢查網路連線和帳號。"
+
+msgid "Incomplete listing"
+msgstr "清單不完整"
+
+msgid "Sync incomplete. %d uploaded, %d downloaded. %d group(s) failed, starting with %s. Check the connection, account and settings files, then retry."
+msgstr "同步未完成。已上傳 %d 項，已下載 %d 項。%d 個群組失敗，第一個是%s。請檢查網路連線、帳號和設定檔後重試。"
+
+msgid "Pull from %s to this device. Push to this device’s backup (%s)."
+msgstr "從 %s 拉取到本機。推送到本機的備份（%s）。"
+
+msgid "Sync incomplete. %d uploaded, %d downloaded. %d group(s) have skipped changes."
+msgstr "同步未完成。已上傳 %d 項，已下載 %d 項。%d 個群組有略過的變更。"
+
+msgid "Replace backups in %s with the selected non-empty groups from this device?"
+msgstr "要用本機選取的非空群組取代 %s 中的對應備份嗎？"
+
+msgid "Download selected groups from %s? Matching settings will be overwritten. Local-only settings will stay."
+msgstr "要從 %s 下載所選群組嗎？同名設定將被覆寫，僅本機有的設定將保留。"
+
+msgid "No value to copy. This setting will be skipped."
+msgstr "沒有可複製的值，將略過此設定。"
+
+msgid "The backup changed during review. Compare again before applying."
+msgstr "檢查期間備份已變更。請重新比較後再套用。"
+
+msgid "Duplicate backup name: %s"
+msgstr "備份名稱重複：%s"
+
+msgid "Could not save SettingSync preferences. Check free space and try again."
+msgstr "無法儲存 SettingSync 選項。請檢查剩餘空間後重試。"

@@ -99,7 +99,7 @@ function SettingSync:getEnabledCategories()
     local scope = self.settings:readSetting("sync_categories", {})
     local default_all = self:categoryDefault()
     local enabled = {}
-    for _, cat in ipairs(self:getAllCategories()) do
+    for _i, cat in ipairs(self:getAllCategories()) do
         if categoryEnabled(scope, cat, default_all) then
             table.insert(enabled, cat)
         end
@@ -115,12 +115,16 @@ function SettingSync:addToMainMenu(menu_items)
     }
 end
 
+local function isWebDAV(server)
+    return server and server.type == "webdav" and type(server.address) == "string" and server.address ~= ""
+end
+
 --- Build the top-level menu, laid out like a typical consumer sync screen:
 --- one primary "Sync now" action, a status line, account/device setup,
 --- a "What to sync" chooser, and an "Advanced" drawer for power features.
 function SettingSync:buildMainMenu()
     local server_ok = function()
-        return self.settings:readSetting("sync_server") ~= nil
+        return isWebDAV(self.settings:readSetting("sync_server")) == true
     end
 
     return {
@@ -128,10 +132,10 @@ function SettingSync:buildMainMenu()
             text = _("Sync now"),
             enabled_func = server_ok,
             keep_menu_open = true,
-            callback = function() self:syncNow() end,
+            callback = function(menu) self:syncNow(menu) end,
             hold_callback = function()
                 UIManager:show(InfoMessage:new{
-                    text = _("Compares this device with the cloud and merges the differences automatically. If the same setting was changed in both places, you decide which version to keep."),
+                    text = _("Compares this device with the cloud and merges the differences automatically. If a setting has different values on each side, you decide which version to keep."),
                 })
             end,
         },
@@ -143,7 +147,7 @@ function SettingSync:buildMainMenu()
         {
             text_func = function()
                 local sv = self.settings:readSetting("sync_server")
-                return sv and (_("Cloud account: ") .. sv.name) or _("Set up cloud account…")
+                return isWebDAV(sv) and (_("Cloud account: ") .. sv.name) or _("Set up cloud account…")
             end,
             keep_menu_open = true,
             callback = function(touchmenu_instance)
@@ -181,7 +185,7 @@ end
 
 --- Human-readable sync status shown under the "Sync now" button.
 function SettingSync:statusText()
-    if not self.settings:readSetting("sync_server") then
+    if not isWebDAV(self.settings:readSetting("sync_server")) then
         return _("Not set up yet")
     end
     local ts = self.settings:readSetting("last_sync")
@@ -198,12 +202,15 @@ function SettingSync:buildWhatToSyncMenu()
         return categoryEnabled(scope, category, self:categoryDefault())
     end
     local function toggle(category)
-        scope[category.id] = not isOn(category)
-        self.settings:saveSetting("sync_categories", scope)
-        self.settings:flush()
+        local updated = {}
+        for id, enabled in pairs(scope) do updated[id] = enabled end
+        updated[category.id] = not isOn(category)
+        if self:saveConfig(function(draft) draft:saveSetting("sync_categories", updated) end) then
+            scope = updated
+        end
     end
     local function anyEnabled()
-        for _, cat in ipairs(self:getAllCategories()) do
+        for _i, cat in ipairs(self:getAllCategories()) do
             if isOn(cat) then return true end
         end
         return false
@@ -215,19 +222,21 @@ function SettingSync:buildWhatToSyncMenu()
             end,
             callback = function(touchmenu_instance)
                 local enable = not anyEnabled()
-                for _, cat in ipairs(self:getAllCategories()) do
-                    scope[cat.id] = enable
-                end
-                self.settings:saveSetting("sync_categories", scope)
-                self.settings:saveSetting("sync_categories_default", enable)
-                self.settings:flush()
+                local updated = {}
+                for id, enabled in pairs(scope) do updated[id] = enabled end
+                for _i, cat in ipairs(self:getAllCategories()) do updated[cat.id] = enable end
+                if not self:saveConfig(function(draft)
+                    draft:saveSetting("sync_categories", updated)
+                    draft:saveSetting("sync_categories_default", enable)
+                end) then return end
+                scope = updated
                 if touchmenu_instance then touchmenu_instance:updateItems() end
             end,
             keep_menu_open = true,
             separator = true,
         },
     }
-    for _, cat in ipairs(self:getAllCategories()) do
+    for _i, cat in ipairs(self:getAllCategories()) do
         local c = cat
         table.insert(items, {
             text = c.label,
@@ -242,7 +251,7 @@ end
 --- "Advanced": power-user features kept out of the main flow.
 function SettingSync:buildAdvancedMenu()
     local server_ok = function()
-        return self.settings:readSetting("sync_server") ~= nil
+        return isWebDAV(self.settings:readSetting("sync_server")) == true
     end
     return {
         {
@@ -275,7 +284,7 @@ end
 --- Per-category restore entries (device-specific groups such as gestures).
 function SettingSync:buildRestoreMenu()
     local items = {}
-    for _, cat in ipairs(self:getAllCategories()) do
+    for _i, cat in ipairs(self:getAllCategories()) do
         local c = cat
         table.insert(items, {
             text = c.label,
@@ -325,16 +334,18 @@ end
 -- not be read or parsed: callers must then skip the category, since an unreadable file is
 -- indistinguishable from an empty one and writing it back would truncate it.
 local function loadSettingsData(path, category)
-    if path == READER_SETTINGS then
-        -- Settings changed this session live only in memory; without this the diff would
-        -- be computed against a stale file and the merge would revert them.
-        G_reader_settings:flush()
-    end
+    local live = path == READER_SETTINGS and G_reader_settings.data
     if lfs.attributes(path, "mode") ~= "file" then
-        return {}, true
+        return {}, not live or next(live) == nil
     end
     local data, err = loadDump(path)
     if type(data) == "table" then
+        -- LuaSettings:flush does not report I/O errors. A stale dump can be
+        -- perfectly readable. Compare serialized forms for rounded numbers.
+        if live and not Diff.deepEqual(data, live) and dump(data, nil, true) ~= dump(live, nil, true) then
+            logger.warn("SettingSync: reader settings did not persist")
+            return {}, false
+        end
         return data, true
     end
     logger.warn("SettingSync: cannot parse", path, err)
@@ -347,16 +358,18 @@ local function isSourcePath(path, category)
 end
 
 --- Cached contents of the on-device source files, for the duration of one sync run.
--- A dozen categories share settings.reader.lua, and re-reading it per category means a
--- G_reader_settings:flush() (a full write + fsync) and a dofile() each time. Worse, a
--- flush between two category merges writes the in-memory copy back over the merge just
--- made, so caching is what keeps consecutive merges into the same file consistent.
+-- Several categories share settings.reader.lua. Each merge must see the
+-- preceding committed changes without another disk read or host flush.
 local source_cache = {}
 
 --- Drop the cache at the start of each user-initiated sync, so a run always begins from
 -- what is actually on disk.
-local function resetSourceCache()
+local function resetSourceCache(plugin)
     source_cache = {}
+    plugin.created_dirs = {}
+    -- Flush once before reading. Reader/File Manager persist the live global
+    -- settings and dirty plugins (Gestures, Progress sync, etc.) save theirs.
+    UIManager:flushSettings()
 end
 
 local function readSettingsData(path, category)
@@ -375,14 +388,38 @@ end
 --- Write a Lua settings table to a file.
 local function writeSettingsData(path, data, category)
     local util = require("util")
-    if isSourcePath(path, category) then
-        source_cache[path] = { data = data, ok = true }
-    end
+    local source = isSourcePath(path, category)
+    local staged = source and path .. ".settingsync.tmp" or path
     local dir = path:match("(.*/)")
     if dir and lfs.attributes(dir, "mode") ~= "directory" then
         lfs.mkdir(dir)
     end
-    util.writeToFile(dump(data, nil, true), path, true, true)
+    -- KOReader's writer can return true after a short write. Verify the staged
+    -- dump before replacing a live file or handing an upload to WebDAV.
+    local ok = util.writeToFile(dump(data, nil, true), staged, true, true)
+    if not ok or not Diff.deepEqual(data, loadDump(staged))
+            or (source and not os.rename(staged, path)) then
+        os.remove(staged)
+        logger.warn("SettingSync: could not save", category.id)
+        return false
+    end
+    if source and path ~= PLUGIN_SETTINGS_PATH then source_cache[path] = { data = data, ok = true } end
+    return true
+end
+
+-- Keep the active account, scope and status unchanged until persistence
+-- succeeds. A wrapped LuaSettings draft has no backing file of its own.
+function SettingSync:saveConfig(update)
+    local data = {}
+    for k, v in pairs(self.settings.data) do data[k] = v end
+    update(LuaSettings:wrap(data))
+    local config = { id = "settingsync", local_path = PLUGIN_SETTINGS_PATH }
+    if not writeSettingsData(PLUGIN_SETTINGS_PATH, data, config) then
+        UIManager:show(InfoMessage:new{ text = _("Could not save SettingSync preferences. Check free space and try again.") })
+        return false
+    end
+    self.settings.data = data
+    return true
 end
 
 --- Mirror a category's merged keys into the live G_reader_settings object.
@@ -390,7 +427,15 @@ end
 -- app exit overwrites the file we just wrote, discarding the sync.
 local function syncToGlobalSettings(merged_data)
     for key, val in pairs(merged_data) do
-        G_reader_settings:saveSetting(key, val)
+        -- Some Reader modules (e.g. style tweaks) save the same table again
+        -- at exit. Keep that reference alive so it cannot undo the pull.
+        local live = G_reader_settings:readSetting(key)
+        if type(live) == "table" and type(val) == "table" then
+            for k in pairs(live) do live[k] = nil end
+            for k, v in pairs(val) do live[k] = v end
+        else
+            G_reader_settings:saveSetting(key, val)
+        end
     end
 end
 
@@ -417,10 +462,10 @@ local function mergeCategoryIntoFile(category, merged_data)
     local path = category.local_path or READER_SETTINGS
     local full, ok = readSettingsData(path, category)
     if not ok then return false end
-    for key, val in pairs(merged_data) do
-        full[key] = val
-    end
-    writeSettingsData(path, full, category)
+    local updated = {}
+    for key, val in pairs(full) do updated[key] = val end
+    for key, val in pairs(merged_data) do updated[key] = val end
+    if not writeSettingsData(path, updated, category) then return false end
     if path == READER_SETTINGS then
         syncToGlobalSettings(merged_data)
     else
@@ -433,18 +478,18 @@ end
 --- Select this device's identity from cloud profiles or enter a custom name.
 function SettingSync:showDeviceSelector(touchmenu_instance)
     local server = self.settings:readSetting("sync_server")
-    if not server then
+    if not isWebDAV(server) then
         self:showDeviceNameDialog(touchmenu_instance)
         return
     end
 
-    NetworkMgr:runWhenOnline(function()
+    NetworkMgr:runWhenConnected(function()
         UIManager:show(InfoMessage:new{
             text = _("Reading device list from cloud…"),
             timeout = 1,
         })
-        UIManager:scheduleIn(0.5, function()
-            local names = Devices.listFromCloud(server)
+        UIManager:tickAfterNext(function()
+            local names, complete = Devices.listFromCloud(server)
             local current = Devices.currentName(self.settings)
             local buttons = {}
             for _i, name in ipairs(names) do
@@ -455,7 +500,7 @@ function SettingSync:showDeviceSelector(touchmenu_instance)
                             and string.format(_("%s (this device)"), selected_name)
                             or selected_name,
                         callback = function()
-                            Devices.setName(self.settings, selected_name)
+                            if not self:saveConfig(function(draft) Devices.setName(draft, selected_name) end) then return end
                             UIManager:close(self._device_selector)
                             if touchmenu_instance then touchmenu_instance:updateItems() end
                             UIManager:show(Notification:new{
@@ -483,7 +528,7 @@ function SettingSync:showDeviceSelector(touchmenu_instance)
             })
 
             self._device_selector = ButtonDialog:new{
-                title = _("Select this device"),
+                title = complete and _("Select this device") or _("Could not list devices. Check your connection and account."),
                 buttons = buttons,
             }
             UIManager:show(self._device_selector)
@@ -497,7 +542,7 @@ function SettingSync:showDeviceNameDialog(touchmenu_instance)
     local dialog
     dialog = InputDialog:new{
         title = _("Device name"),
-        input = current ~= Devices.DEFAULT_NAME and current or "",
+        input = current,
         input_hint = _("e.g. Kindle PW5"),
         buttons = {
             {
@@ -511,7 +556,11 @@ function SettingSync:showDeviceNameDialog(touchmenu_instance)
                     callback = function()
                         local name = dialog:getInputText()
                         name = name and name:match("^%s*(.-)%s*$")
-                        Devices.setName(self.settings, (name ~= "") and name or nil)
+                        if not Devices.isValidName(name) then
+                            UIManager:show(InfoMessage:new{ text = _("Enter a device name without slashes or control characters. Avoid . and ..") })
+                            return
+                        end
+                        if not self:saveConfig(function(draft) Devices.setName(draft, name) end) then return end
                         UIManager:close(dialog)
                         if touchmenu_instance then touchmenu_instance:updateItems() end
                         UIManager:show(Notification:new{
@@ -530,10 +579,11 @@ end
 --- rather than like a directory listing. A name this device has no category for (a plugin
 --- it does not have installed) falls back to the file name.
 function SettingSync:remoteLabel(remote_name)
-    for _, cat in ipairs(self:getAllCategories()) do
-        if cat.remote_name == remote_name then return cat.label end
+    if not self.remote_labels then
+        self.remote_labels = {}
+        for _i, cat in ipairs(self:getAllCategories()) do self.remote_labels[cat.remote_name] = cat.label end
     end
-    return remote_name
+    return self.remote_labels[remote_name] or remote_name
 end
 
 --- List every device profile in the cloud folder, with what each has backed up.
@@ -541,13 +591,17 @@ function SettingSync:showCloudDevices()
     local server = self.settings:readSetting("sync_server")
     if not server then return end
 
-    NetworkMgr:runWhenOnline(function()
+    NetworkMgr:runWhenConnected(function()
         UIManager:show(InfoMessage:new{
             text = _("Reading device list from cloud…"),
             timeout = 1,
         })
-        UIManager:scheduleIn(0.5, function()
-            local names = Devices.listFromCloud(server)
+        UIManager:tickAfterNext(function()
+            local names, complete = Devices.listFromCloud(server)
+            if not complete then
+                UIManager:show(InfoMessage:new{ text = _("Could not list devices. Check your connection and account.") })
+                return
+            end
             if #names == 0 then
                 UIManager:show(InfoMessage:new{
                     text = _("No device backups found in the cloud yet. Sync once to create one."),
@@ -562,17 +616,20 @@ function SettingSync:showCloudDevices()
             -- _() calls in this loop body.
             for _i, name in ipairs(names) do
                 local labels = {}
-                for _j, file in ipairs(Devices.listUploads(server, name)) do
+                local files, listed = Devices.listUploads(server, name)
+                for _j, file in ipairs(files) do
                     table.insert(labels, self:remoteLabel(file))
                 end
                 table.sort(labels)
                 table.insert(kv_pairs, {
                     name == my_name and string.format(_("%s (this device)"), name) or name,
-                    #labels > 0 and string.format(_("%d groups"), #labels) or _("nothing uploaded"),
+                    not listed and _("Incomplete listing") or
+                        (#labels > 0 and string.format(_("%d groups"), #labels) or _("nothing uploaded")),
                     callback = function()
                         UIManager:show(TextViewer:new{
                             title = name,
-                            text = #labels > 0 and table.concat(labels, "\n")
+                            text = not listed and _("Incomplete listing") .. "\n" .. table.concat(labels, "\n")
+                                or #labels > 0 and table.concat(labels, "\n")
                                 or _("This device has not uploaded anything yet."),
                         })
                     end,
@@ -593,7 +650,7 @@ function SettingSync:showDevicePicker(available_devices, callback)
     local my_name = Devices.currentName(self.settings)
     local buttons = {}
 
-    for _, name in ipairs(available_devices) do
+    for _i, name in ipairs(available_devices) do
         if name ~= my_name then
             local n = name  -- capture
             table.insert(buttons, {
@@ -625,7 +682,7 @@ end
 --- Entry point for syncing a single category.
 -- Downloads device list from cloud, then triggers diff workflow.
 function SettingSync:syncCategory(category)
-    NetworkMgr:runWhenOnline(function()
+    NetworkMgr:runWhenConnected(function()
         local server = self.settings:readSetting("sync_server")
         if not server then return end
 
@@ -633,11 +690,15 @@ function SettingSync:syncCategory(category)
             text = _("Reading device list from cloud…"),
             timeout = 1,
         })
-        UIManager:scheduleIn(0.5, function()
-            local devices = Devices.listFromCloud(server)
+        UIManager:tickAfterNext(function()
+            local devices, complete = Devices.listFromCloud(server)
+            if not complete then
+                UIManager:show(InfoMessage:new{ text = _("Could not list devices. Check your connection and account.") })
+                return
+            end
             local my_name = Devices.currentName(self.settings)
             local others = {}
-            for _, name in ipairs(devices) do
+            for _i, name in ipairs(devices) do
                 if name ~= my_name then table.insert(others, name) end
             end
 
@@ -655,22 +716,91 @@ function SettingSync:syncCategory(category)
     end)
 end
 
+-- Only a confirmed 404 can start a new backup. A transport or parse failure
+-- leaves the remote contents unknown, so the caller must skip this group.
+function SettingSync:readCloudCategory(category, profile, allow_missing)
+    if category.ambiguous then return nil end
+    local remote = Devices.remotePath(profile, category.remote_name)
+    local path = TEMP_DIR .. "/" .. category.remote_name:gsub("/", "_")
+    local ok, code, etag = self:downloadFromCloud(remote, path)
+    local data
+    if ok then
+        data = loadDump(path)
+    elseif allow_missing and code == 404 then
+        data = {}
+    end
+    os.remove(path)
+    if type(data) == "table" then return Categories.extract(data, category), etag end
+    logger.warn("SettingSync: could not read cloud group", category.id, code)
+end
+
+function SettingSync:uploadCategory(category, data, etag)
+    if category.ambiguous then return false end
+    local remote = Devices.remotePath(Devices.currentName(self.settings), category.remote_name)
+    local path = TEMP_DIR .. "/" .. category.remote_name:gsub("/", "_") .. ".push"
+    if not writeSettingsData(path, data, category) then return false end
+    local ok, uploaded = pcall(function()
+        self:ensureRemoteDirs(remote)
+        return self:uploadToCloud(path, remote, etag)
+    end)
+    os.remove(path)
+    return ok and uploaded == true
+end
+
+local function newResult(smart)
+    return { smart = smart, uploaded = 0, downloaded = 0, failed = 0, skipped = 0 }
+end
+
+local function recordFailure(result, category)
+    result.failed = result.failed + 1
+    result.first_failure = result.first_failure or category.label
+    logger.warn("SettingSync: failed group", category.id)
+end
+
+function SettingSync:showResult(result, stopped)
+    local text
+    if result.failed > 0 then
+        text = string.format(_("Sync incomplete. %d uploaded, %d downloaded. %d group(s) failed, starting with %s. Check the connection, account and settings files, then retry."),
+            result.uploaded, result.downloaded, result.failed, result.first_failure)
+        if result.changed then
+            text = text .. "\n" .. _("The backup changed during review. Compare again before applying.")
+        end
+    elseif stopped then
+        text = string.format(_("Sync stopped. %d uploaded, %d downloaded. %d group(s) still need review."), result.uploaded, result.downloaded, stopped)
+    elseif result.skipped > 0 then
+        text = string.format(_("Sync incomplete. %d uploaded, %d downloaded. %d group(s) have skipped changes."),
+            result.uploaded, result.downloaded, result.skipped)
+    elseif result.smart then
+        if not self:saveConfig(function(draft) draft:saveSetting("last_sync", os.time()) end) then
+            showRestartNoticeIfNeeded()
+            return
+        end
+        if result.menu then result.menu:updateItems() end
+        text = result.uploaded + result.downloaded == 0 and _("Everything is already up to date.")
+            or string.format(_("Sync complete: %d uploaded, %d downloaded."), result.uploaded, result.downloaded)
+    else
+        text = _("Sync complete.")
+    end
+    if result.failed > 0 or stopped or result.skipped > 0 then
+        UIManager:show(InfoMessage:new{ text = text })
+    else
+        UIManager:show(Notification:new{ text = text, timeout = 3 })
+    end
+    showRestartNoticeIfNeeded()
+end
+
 --- Download and diff a category's settings against a remote device.
 function SettingSync:_doCategorySync(category, target_device_name)
     ensureTempDir()
-    local remote_path = Devices.remotePath(target_device_name, category.remote_name)
-    local temp_path = TEMP_DIR .. "/" .. target_device_name .. "_" .. category.remote_name:gsub("/", "_")
-
     UIManager:show(InfoMessage:new{
         text = _("Downloading settings from cloud…"),
         timeout = 1,
     })
 
-    UIManager:scheduleIn(0.5, function()
-        resetSourceCache()
-        local ok = self:downloadFromCloud(remote_path, temp_path)
-        if not ok then
-            os.remove(temp_path)
+    UIManager:tickAfterNext(function()
+        resetSourceCache(self)
+        local remote_data = self:readCloudCategory(category, target_device_name)
+        if not remote_data then
             UIManager:show(InfoMessage:new{
                 text = string.format(_("Could not download %s from device %s."),
                     category.label, target_device_name),
@@ -682,8 +812,6 @@ function SettingSync:_doCategorySync(category, target_device_name)
         -- Extract local category data from the category's source file
         local source_path = category.local_path or READER_SETTINGS
         local full_local, readable = readSettingsData(source_path, category)
-        local remote_data = Categories.extract(readSettingsData(temp_path, category), category)
-        os.remove(temp_path)
         if not readable then
             UIManager:show(InfoMessage:new{
                 text = string.format(_("Could not read the local file for %s. Skipping it."), category.label),
@@ -706,12 +834,11 @@ function SettingSync:_doCategorySync(category, target_device_name)
 
         local my_name = Devices.currentName(self.settings)
         local label = string.format(_("Sync: %s"), category.label)
-            .. " (" .. target_device_name .. " → " .. my_name .. ")"
-            .. " — " .. #changes .. _(" changes")
 
         local viewer = DiffViewer:new{
             diff = diff,
             source_label = label,
+            hint = string.format(_("Pull from %s to this device. Push to this device’s backup (%s)."), target_device_name, my_name),
             category = category,
             on_apply = function(selections)
                 self:_applyCategorySelections(
@@ -725,50 +852,12 @@ end
 --- Apply category diff selections: push uploads to cloud, pull merges into local file.
 function SettingSync:_applyCategorySelections(
         category, local_data, remote_data, selections, target_device_name)
-    local has_pulls, has_pushes = false, false
-    for _, sel in ipairs(selections) do
-        if sel.direction == "pull" then has_pulls = true end
-        if sel.direction == "push" then has_pushes = true end
-    end
-
-    if has_pulls then
-        local merged_category = Diff.applySelections(local_data, selections)
-        if mergeCategoryIntoFile(category, merged_category) then
-            logger.info("SettingSync: pulled", category.id, "category from", target_device_name)
-        else
-            UIManager:show(InfoMessage:new{
-                text = string.format(_("Could not read the local file for %s. Nothing was changed."), category.label),
-                timeout = 3,
-            })
-        end
-    end
-
-    if has_pushes then
-        -- Upload the merged category data to  devices/{my_name}/{remote_name}
-        local my_name = Devices.currentName(self.settings)
-        local push_sels = {}
-        for _, sel in ipairs(selections) do
-            if sel.direction == "push" then table.insert(push_sels, sel) end
-        end
-        local merged_remote = Diff.applySelections(remote_data, push_sels)
-        ensureTempDir()
-        local temp_path = TEMP_DIR .. "/" .. my_name .. "_" .. category.remote_name:gsub("/", "_") .. ".push"
-        writeSettingsData(temp_path, merged_remote, category)
-        local remote_path = Devices.remotePath(my_name, category.remote_name)
-        self:ensureRemoteDirs(remote_path)
-        local ok = self:uploadToCloud(temp_path, remote_path)
-        os.remove(temp_path)
-        if ok then
-            logger.info("SettingSync: pushed", category.id, "to cloud as", my_name)
-        else
-            UIManager:show(InfoMessage:new{
-                text = string.format(_("Failed to upload %s to cloud."), category.label),
-                timeout = 3,
-            })
-        end
-    end
-
-    showRestartNoticeIfNeeded()
+    local result = newResult()
+    self:applyDiffSelections({
+        source = category, local_data = local_data, remote_data = remote_data,
+        profile = target_device_name,
+    }, selections, result)
+    self:showResult(result)
 end
 
 --- Show the cloud service configuration dialog (uses the cloudstorage plugin's picker).
@@ -781,16 +870,14 @@ function SettingSync:showCloudConfig(touchmenu_instance)
         return
     end
     local server = self.settings:readSetting("sync_server")
-    if server then
+    if isWebDAV(server) then
         -- Already configured: show info + edit/delete
         local FFIUtil = require("ffi/util")
         local T = FFIUtil.template
-        local type_label = server.type == "dropbox" and " (Dropbox)" or " (WebDAV)"
-
         local dialogue
         dialogue = ButtonDialog:new{
             title = T(_("Cloud service:\n%1\n\nSync folder:\n%2"),
-                server.name .. type_label, cs.getReadablePath(server)),
+                server.name, cs.getReadablePath(server)),
             buttons = {
                 {
                     {
@@ -801,8 +888,10 @@ function SettingSync:showCloudConfig(touchmenu_instance)
                                 text = _("Remove cloud service configuration?"),
                                 ok_text = _("Remove"),
                                 ok_callback = function()
-                                    self.settings:delSetting("sync_server")
-                                    self.settings:flush()
+                                    if not self:saveConfig(function(draft)
+                                        draft:delSetting("sync_server")
+                                        draft:delSetting("last_sync")
+                                    end) then return end
                                     if touchmenu_instance then touchmenu_instance:updateItems() end
                                 end,
                             })
@@ -839,8 +928,14 @@ function SettingSync:openCloudPicker(touchmenu_instance)
         return
     end
     cs:onShowCloudStorageList(function(sv)
-        self.settings:saveSetting("sync_server", sv)
-        self.settings:flush()
+        if not isWebDAV(sv) then
+            UIManager:show(InfoMessage:new{ text = _("Choose a WebDAV account and folder to sync settings.") })
+            return
+        end
+        if not self:saveConfig(function(draft)
+            draft:delSetting("last_sync")
+            draft:saveSetting("sync_server", sv)
+        end) then return end
         if touchmenu_instance then touchmenu_instance:updateItems() end
         UIManager:show(Notification:new{
             text = _("Cloud service configured."),
@@ -857,12 +952,13 @@ function SettingSync:downloadFromCloud(remote_name, local_dest)
     local file_url = WebDavApi:getJoinedPath(server.address, server.url or "")
     file_url = WebDavApi:getJoinedPath(file_url, remote_name)
 
-    local code = WebDavApi:downloadFile(file_url, server.username, server.password, local_dest)
-    return code == 200
+    local ok, code, etag = pcall(WebDavApi.downloadFile, WebDavApi, file_url, server.username, server.password, local_dest)
+    if not ok then return false end
+    return code == 200, code, code == 200 and etag or nil
 end
 
 --- Upload a single file to cloud. Returns true on success.
-function SettingSync:uploadToCloud(local_path, remote_name)
+function SettingSync:uploadToCloud(local_path, remote_name, etag)
     local server = self.settings:readSetting("sync_server")
     if not server then return false end
 
@@ -870,12 +966,13 @@ function SettingSync:uploadToCloud(local_path, remote_name)
     local file_url = WebDavApi:getJoinedPath(server.address, server.url or "")
     file_url = WebDavApi:getJoinedPath(file_url, remote_name)
 
-    local code = WebDavApi:uploadFile(file_url, server.username, server.password, local_path)
+    local code = WebDavApi:uploadFile(file_url, server.username, server.password, local_path, etag)
     return type(code) == "number" and code >= 200 and code < 300
 end
 
 --- Ensure remote directories exist for a given remote path.
 function SettingSync:ensureRemoteDirs(remote_name)
+    self.created_dirs = self.created_dirs or {}
     local server = self.settings:readSetting("sync_server")
     if not server then return end
 
@@ -891,16 +988,22 @@ function SettingSync:ensureRemoteDirs(remote_name)
     table.remove(segments)
 
     local current_path = base_url
-    for _, seg in ipairs(segments) do
+    for _i, seg in ipairs(segments) do
         current_path = WebDavApi:getJoinedPath(current_path, seg)
         -- MKCOL is idempotent for existing dirs (returns 405, which is fine)
-        WebDavApi:createFolder(current_path .. "/", server.username, server.password)
+        if not self.created_dirs[current_path] then
+            local ok, status = WebDavApi:createFolder(current_path .. "/", server.username, server.password)
+            local code = status or ok
+            if ok == true or code == 201 or code == 405 then
+                self.created_dirs[current_path] = true
+            end
+        end
     end
 end
 
 --- Full diff & sync workflow: download all sources from cloud, diff, show UI.
 function SettingSync:diffAndSync()
-    NetworkMgr:runWhenOnline(function()
+    NetworkMgr:runWhenConnected(function()
         self:_doDiffAndSync()
     end)
 end
@@ -922,154 +1025,137 @@ function SettingSync:_doDiffAndSync()
         timeout = 1,
     })
 
-    -- We schedule the actual work to let the InfoMessage render
-    UIManager:scheduleIn(0.5, function()
-        resetSourceCache()
-        local all_diffs = {}
-        local my_name = Devices.currentName(self.settings)
-
-        for _, cat in ipairs(categories) do
-            local remote_path = Devices.remotePath(my_name, cat.remote_name)
-            local temp_path = TEMP_DIR .. "/" .. cat.remote_name:gsub("/", "_")
-            local ok = self:downloadFromCloud(remote_path, temp_path)
-
-            local full_local, readable = readSettingsData(cat.local_path or READER_SETTINGS, cat)
-            local local_data = Categories.extract(full_local, cat)
-            local remote_data = ok and Categories.extract(readSettingsData(temp_path, cat), cat) or {}
-
-            local diff = Diff.compare(local_data, remote_data)
-            local changes = Diff.changesOnly(diff)
-
-            if readable and #changes > 0 then
-                table.insert(all_diffs, {
-                    source = cat,
-                    diff = diff,
-                    changes = changes,
-                    local_data = local_data,
-                    remote_data = remote_data,
-                })
-            end
-
-            os.remove(temp_path)
-        end
-
-        if #all_diffs == 0 then
-            UIManager:show(InfoMessage:new{
-                text = _("All settings are in sync!"),
-                timeout = 3,
-            })
+    -- Give the progress message a repaint before synchronous WebDAV work.
+    UIManager:tickAfterNext(function()
+        resetSourceCache(self)
+        local result = newResult()
+        local diffs = self:compareGroups(categories, result)
+        if #diffs == 0 and result.failed == 0 then
+            UIManager:show(InfoMessage:new{ text = _("All settings are in sync!"), timeout = 3 })
             return
         end
-
-        -- Show diff viewer for first source with changes, then chain to next
-        self:showDiffChain(all_diffs, 1)
+        self:showDiffChain(diffs, 1, result)
     end)
 end
 
---- Show diff viewers one at a time for each source with changes.
-function SettingSync:showDiffChain(all_diffs, index, skipped)
-    skipped = skipped or 0
-    if index > #all_diffs then
-        UIManager:show(Notification:new{
-            text = skipped > 0
-                and string.format(_("Sync complete. %d group(s) skipped."), skipped)
-                or _("Sync complete."),
-            timeout = 2,
-        })
-        showRestartNoticeIfNeeded()
+-- Both review and automatic sync must see exactly the same readable groups.
+function SettingSync:compareGroups(categories, result)
+    local profile = Devices.currentName(self.settings)
+    local items = {}
+    for _i, cat in ipairs(categories) do
+        local full, readable = readSettingsData(cat.local_path or READER_SETTINGS, cat)
+        local remote, etag
+        if readable then remote, etag = self:readCloudCategory(cat, profile, true) end
+        if remote then
+            local data = Categories.extract(full, cat)
+            local changes = Diff.changesOnly(Diff.compare(data, remote))
+            if #changes > 0 then
+                table.insert(items, {
+                    source = cat, local_data = data, remote_data = remote,
+                    changes = changes, selections = {}, etag = etag,
+                })
+            end
+        else
+            recordFailure(result, cat)
+        end
+    end
+    return items
+end
+
+function SettingSync:showDiffChain(items, index, result)
+    local item = items[index]
+    if not item then
+        self:showResult(result)
         return
     end
-
-    local item = all_diffs[index]
-    local viewer = DiffViewer:new{
-        diff = item.diff,
+    item.reviewed = true
+    UIManager:show(DiffViewer:new{
+        diff = item.changes,
         source_label = item.source.label .. " (" .. #item.changes .. _(" changes") .. ")",
         category = item.source,
         on_apply = function(selections)
-            self:applyDiffSelections(item, selections)
-            -- Continue to next source
-            self:showDiffChain(all_diffs, index + 1, skipped)
+            self:applyDiffSelections(item, selections, result, #item.changes)
+            self:showDiffChain(items, index + 1, result)
         end,
         on_skip = function()
-            self:showDiffChain(all_diffs, index + 1, skipped + 1)
+            result.skipped = result.skipped + 1
+            self:showDiffChain(items, index + 1, result)
         end,
-        on_cancel = function()
-            UIManager:show(Notification:new{
-                text = string.format(_("Sync stopped. %d group(s) left unchanged."),
-                    #all_diffs - index + 1),
-                timeout = 3,
-            })
-            showRestartNoticeIfNeeded()
-        end,
-    }
-    UIManager:show(viewer)
+        on_cancel = function() self:showResult(result, #items - index + 1) end,
+    })
 end
 
---- Apply user selections for a single source.
-function SettingSync:applyDiffSelections(item, selections)
-    local has_pulls = false
-    local has_pushes = false
-
-    for _, sel in ipairs(selections) do
-        if sel.direction == "pull" then has_pulls = true end
-        if sel.direction == "push" then has_pushes = true end
-    end
-
-    if has_pulls then
-        -- Apply pull: merge remote values into local
-        local merged = Diff.applySelections(item.local_data, selections)
-        -- Category-aware merge-back: preserves unrelated keys and excluded keys.
-        if mergeCategoryIntoFile(item.source, merged) then
-            logger.info("SettingSync: pulled changes into", item.source.local_path)
-        else
-            UIManager:show(InfoMessage:new{
-                text = string.format(_("Could not read the local file for %s. Nothing was changed."), item.source.label),
-                timeout = 3,
-            })
+-- Apply only concrete values. Choosing an absent side never deletes a key.
+-- Keep committed snapshots current for a subsequent conflict review.
+function SettingSync:applyDiffSelections(item, selections, result, total)
+    local pulls, pushes = {}, {}
+    local category = item.source
+    for _i, sel in ipairs(selections) do
+        if sel.direction == "pull" and sel.entry.remote_val ~= nil then
+            table.insert(pulls, sel)
+        elseif sel.direction == "push" and sel.entry.local_val ~= nil then
+            table.insert(pushes, sel)
         end
     end
-
-    if has_pushes then
-        -- Apply push: merge local values into remote and upload
-        local push_selections = {}
-        for _, sel in ipairs(selections) do
-            if sel.direction == "push" then
-                table.insert(push_selections, sel)
-            end
+    if #pulls + #pushes < (total or #selections) then
+        result.skipped = result.skipped + 1
+    end
+    -- A dialog may have been open for minutes. Reject a stale comparison
+    -- before applying either side, even for servers without validators.
+    if item.failed or #selections == 0 then return end
+    if item.reviewed then
+        local current, etag = self:readCloudCategory(category, Devices.currentName(self.settings), true)
+        if not current or not Diff.deepEqual(current, item.remote_data) then
+            recordFailure(result, category)
+            if current then result.changed = true end
+            item.failed = true
+            return
         end
-        local merged_remote = Diff.applySelections(item.remote_data, push_selections)
-        -- Write to temp, upload, clean up
-        ensureTempDir()
-        local temp_path = TEMP_DIR .. "/" .. item.source.remote_name:gsub("/", "_") .. ".push"
-        writeSettingsData(temp_path, merged_remote, item.source)
-        local my_name = Devices.currentName(self.settings)
-        local remote_path = Devices.remotePath(my_name, item.source.remote_name)
-        self:ensureRemoteDirs(remote_path)
-        local ok = self:uploadToCloud(temp_path, remote_path)
-        os.remove(temp_path)
-        if ok then
-            logger.info("SettingSync: pushed changes to cloud for", item.source.remote_name)
+        item.etag = etag
+    end
+    local failed = false
+    if #pulls > 0 then
+        local updates = Diff.applySelections({}, pulls)
+        if mergeCategoryIntoFile(category, updates) then
+            result.downloaded = result.downloaded + #pulls
+            item.local_data = Diff.applySelections(item.local_data, pulls)
         else
-            logger.warn("SettingSync: failed to push", item.source.remote_name)
-            UIManager:show(InfoMessage:new{
-                text = string.format(_("Failed to upload %s to cloud."), item.source.label),
-                timeout = 3,
-            })
+            failed = true
         end
+    end
+    if #pushes > 0 then
+        local profile = Devices.currentName(self.settings)
+        local base, etag = item.remote_data, item.etag
+        if item.profile and item.profile ~= profile then
+            -- The viewer compared a different backup. Preserve our own unselected keys.
+            base, etag = self:readCloudCategory(category, profile, true)
+        end
+        local merged = base and Diff.applySelections(base, pushes)
+        if merged and self:uploadCategory(category, merged, etag) then
+            result.uploaded = result.uploaded + #pushes
+            item.remote_data = merged
+        else
+            failed = true
+        end
+    end
+    if failed then
+        item.failed = true
+        recordFailure(result, category)
     end
 end
 
 --- Quick sync: push or pull all settings without diff UI.
 function SettingSync:quickSync(direction)
+    local profile = Devices.currentName(self.settings)
     local msg = direction == "push"
-        and _("Upload all local settings to cloud? This will overwrite cloud copies.")
-        or  _("Download all settings from cloud? This will overwrite local copies.")
+        and string.format(_("Replace backups in %s with the selected non-empty groups from this device?"), profile)
+        or string.format(_("Download selected groups from %s? Matching settings will be overwritten. Local-only settings will stay."), profile)
 
     UIManager:show(ConfirmBox:new{
         text = msg,
         ok_text = direction == "push" and _("Push") or _("Pull"),
         ok_callback = function()
-            NetworkMgr:runWhenOnline(function()
+            NetworkMgr:runWhenConnected(function()
                 self:_doQuickSync(direction)
             end)
         end,
@@ -1078,46 +1164,28 @@ end
 
 function SettingSync:_doQuickSync(direction)
     ensureTempDir()
-    resetSourceCache()
+    resetSourceCache(self)
     local categories = self:getEnabledCategories()
     local my_name = Devices.currentName(self.settings)
-    local success_count = 0
-    local fail_count = 0
-
-    for _, cat in ipairs(categories) do
-        local remote_path = Devices.remotePath(my_name, cat.remote_name)
+    local success_count, fail_count = 0, 0
+    if #categories == 0 then
+        UIManager:show(InfoMessage:new{ text = _("No categories enabled. Open \"What to sync\" to choose.") })
+        return
+    end
+    for _i, cat in ipairs(categories) do
+        local ok
         if direction == "push" then
-            local full_local, readable = readSettingsData(cat.local_path or READER_SETTINGS, cat)
-            local cat_data = Categories.extract(full_local, cat)
-            if not readable then
-                fail_count = fail_count + 1
-            elseif next(cat_data) then
-                local temp_path = TEMP_DIR .. "/" .. cat.remote_name:gsub("/", "_") .. ".push"
-                writeSettingsData(temp_path, cat_data, cat)
-                self:ensureRemoteDirs(remote_path)
-                if self:uploadToCloud(temp_path, remote_path) then
-                    success_count = success_count + 1
-                else
-                    fail_count = fail_count + 1
-                end
-                os.remove(temp_path)
-            end
-        elseif direction == "pull" then
-            local temp_path = TEMP_DIR .. "/" .. cat.remote_name:gsub("/", "_")
-            if self:downloadFromCloud(remote_path, temp_path) then
-                local remote_data = Categories.extract(readSettingsData(temp_path, cat), cat)
-                if next(remote_data) then
-                    if mergeCategoryIntoFile(cat, remote_data) then
-                        success_count = success_count + 1
-                    else
-                        fail_count = fail_count + 1
-                    end
-                end
-            else
-                fail_count = fail_count + 1
-            end
-            os.remove(temp_path)
+            local full, readable = readSettingsData(cat.local_path or READER_SETTINGS, cat)
+            local data = readable and Categories.extract(full, cat)
+            if data and next(data) then ok = self:uploadCategory(cat, data)
+            elseif not readable then ok = false end
+        else
+            local data = self:readCloudCategory(cat, my_name)
+            if not data then ok = false
+            elseif next(data) then ok = mergeCategoryIntoFile(cat, data) end
         end
+        if ok then success_count = success_count + 1
+        elseif ok == false then fail_count = fail_count + 1 end
     end
 
     local text
@@ -1133,19 +1201,19 @@ function SettingSync:_doQuickSync(direction)
     showRestartNoticeIfNeeded()
 end
 
---- Smart one-tap sync: merges one-sided changes automatically and only asks
---- the user when the same setting was changed on both the device and the cloud.
-function SettingSync:syncNow()
-    if not self.settings:readSetting("sync_server") then
+--- Merge one-sided changes automatically. Without a baseline, differing
+--- values on both sides always need a choice.
+function SettingSync:syncNow(menu)
+    if not isWebDAV(self.settings:readSetting("sync_server")) then
         self:showCloudConfig()
         return
     end
-    NetworkMgr:runWhenOnline(function()
-        self:_doSyncNow()
+    NetworkMgr:runWhenConnected(function()
+        self:_doSyncNow(menu)
     end)
 end
 
-function SettingSync:_doSyncNow()
+function SettingSync:_doSyncNow(menu)
     ensureTempDir()
     local categories = self:getEnabledCategories()
     if #categories == 0 then
@@ -1157,118 +1225,86 @@ function SettingSync:_doSyncNow()
     end
 
     UIManager:show(InfoMessage:new{ text = _("Syncing…"), timeout = 1 })
-    UIManager:scheduleIn(0.5, function()
-        resetSourceCache()
-        local items = {}
+    UIManager:tickAfterNext(function()
+        resetSourceCache(self)
+        local result = newResult(true)
+        result.menu = menu
+        local items = self:compareGroups(categories, result)
         local conflicts = {}
-        local my_name = Devices.currentName(self.settings)
-
-        for _, cat in ipairs(categories) do
-            local remote_path = Devices.remotePath(my_name, cat.remote_name)
-            local temp_path = TEMP_DIR .. "/" .. cat.remote_name:gsub("/", "_")
-            local ok = self:downloadFromCloud(remote_path, temp_path)
-            local full_local, readable = readSettingsData(cat.local_path or READER_SETTINGS, cat)
-            local local_data = Categories.extract(full_local, cat)
-            local remote_data = ok and Categories.extract(readSettingsData(temp_path, cat), cat) or {}
-            os.remove(temp_path)
-
-            if readable then
-                local item = {
-                    source = cat,
-                    local_data = local_data,
-                    remote_data = remote_data,
-                    selections = {},
-                }
-                for _, entry in ipairs(Diff.compare(local_data, remote_data)) do
-                    if entry.status == Diff.ADDED then
-                        -- local only → upload
-                        table.insert(item.selections, { entry = entry, direction = "push" })
-                    elseif entry.status == Diff.REMOVED then
-                        -- cloud only → download
-                        table.insert(item.selections, { entry = entry, direction = "pull" })
-                    elseif entry.status == Diff.MODIFIED then
-                        table.insert(conflicts, { item = item, entry = entry })
-                    end
+        for _i, item in ipairs(items) do
+            for _j, entry in ipairs(item.changes) do
+                if entry.status == Diff.MODIFIED then
+                    table.insert(conflicts, { item = item, entry = entry })
+                else
+                    table.insert(item.selections, {
+                        entry = entry, direction = entry.status == Diff.ADDED and "push" or "pull",
+                    })
                 end
-                table.insert(items, item)
             end
         end
-
         if #conflicts == 0 then
-            self:_finishSyncNow(items)
+            self:_finishSyncNow(items, result)
         else
-            self:_resolveConflicts(items, conflicts)
+            for _i, item in ipairs(items) do item.reviewed = true end
+            self:_resolveConflicts(items, conflicts, result)
         end
     end)
 end
 
---- Apply every collected selection, stamp the sync time, and report a summary.
-function SettingSync:_finishSyncNow(items)
-    local n_push, n_pull = 0, 0
-    for _, item in ipairs(items) do
-        for _, sel in ipairs(item.selections) do
-            if sel.direction == "push" then n_push = n_push + 1
-            elseif sel.direction == "pull" then n_pull = n_pull + 1 end
-        end
-        if #item.selections > 0 then
-            self:applyDiffSelections(item, item.selections)
-        end
+function SettingSync:_finishSyncNow(items, result)
+    for _i, item in ipairs(items) do
+        self:applyDiffSelections(item, item.selections, result)
     end
-
-    self.settings:saveSetting("last_sync", os.time())
-    self.settings:flush()
-
-    local text
-    if n_push == 0 and n_pull == 0 then
-        text = _("Everything is already up to date.")
-    else
-        text = string.format(_("Sync complete: %d uploaded, %d downloaded."), n_push, n_pull)
-    end
-    UIManager:show(Notification:new{ text = text, timeout = 3 })
-    showRestartNoticeIfNeeded()
+    self:showResult(result)
 end
 
---- Ask the user how to resolve settings changed on both sides.
-function SettingSync:_resolveConflicts(items, conflicts)
+--- Ask the user how to resolve differing values.
+function SettingSync:_resolveConflicts(items, conflicts, result)
     local dialog
     dialog = ButtonDialog:new{
         title = string.format(
-            _("%d setting(s) were changed on both this device and the cloud.\n\nWhich version should be kept?"),
+            _("%d setting(s) differ between this device and the cloud.\n\nWhich version should be kept?"),
             #conflicts),
         buttons = {
             {{
                 text = _("Keep this device"),
                 callback = function()
                     UIManager:close(dialog)
-                    for _, c in ipairs(conflicts) do
+                    for _i, c in ipairs(conflicts) do
                         table.insert(c.item.selections, { entry = c.entry, direction = "push" })
                     end
-                    self:_finishSyncNow(items)
+                    self:_finishSyncNow(items, result)
                 end,
             }},
             {{
                 text = _("Keep cloud"),
                 callback = function()
                     UIManager:close(dialog)
-                    for _, c in ipairs(conflicts) do
+                    for _i, c in ipairs(conflicts) do
                         table.insert(c.item.selections, { entry = c.entry, direction = "pull" })
                     end
-                    self:_finishSyncNow(items)
+                    self:_finishSyncNow(items, result)
                 end,
             }},
             {{
                 text = _("Choose for each…"),
                 callback = function()
                     UIManager:close(dialog)
-                    self:_reviewConflicts(items, conflicts)
+                    self:_reviewConflicts(items, conflicts, result)
                 end,
             }},
             {{
                 text = _("Skip them"),
                 callback = function()
                     UIManager:close(dialog)
-                    -- Conflicts stay as they are on both sides; one-sided changes still sync.
-                    self:_finishSyncNow(items)
+                    local skipped = {}
+                    for _i, c in ipairs(conflicts) do
+                        if not skipped[c.item] then
+                            result.skipped = result.skipped + 1
+                            skipped[c.item] = true
+                        end
+                    end
+                    self:_finishSyncNow(items, result)
                 end,
             }},
             {{
@@ -1282,38 +1318,19 @@ end
 
 --- Apply the automatic (one-sided) changes, then open the diff viewer limited
 --- to the conflicting keys so the user can pick a direction per item.
-function SettingSync:_reviewConflicts(items, conflicts)
-    for _, item in ipairs(items) do
-        if #item.selections > 0 then
-            self:applyDiffSelections(item, item.selections)
+function SettingSync:_reviewConflicts(items, conflicts, result)
+    local review = {}
+    for _i, item in ipairs(items) do
+        self:applyDiffSelections(item, item.selections, result)
+        item.changes = {}
+    end
+    for _i, c in ipairs(conflicts) do
+        if not c.item.failed then
+            if #c.item.changes == 0 then table.insert(review, c.item) end
+            table.insert(c.item.changes, c.entry)
         end
     end
-
-    local per_item = {}
-    local order = {}
-    for _, c in ipairs(conflicts) do
-        if not per_item[c.item] then
-            per_item[c.item] = {}
-            table.insert(order, c.item)
-        end
-        table.insert(per_item[c.item], c.entry)
-    end
-
-    local all_diffs = {}
-    for _, item in ipairs(order) do
-        local entries = per_item[item]
-        table.insert(all_diffs, {
-            source = item.source,
-            diff = entries,
-            changes = entries,
-            local_data = item.local_data,
-            remote_data = item.remote_data,
-        })
-    end
-
-    self.settings:saveSetting("last_sync", os.time())
-    self.settings:flush()
-    self:showDiffChain(all_diffs, 1)
+    self:showDiffChain(review, 1, result)
 end
 
 return SettingSync

@@ -60,6 +60,9 @@ function DiffViewer:init()
 
     self:buildUI()
 
+    if Device:hasKeys() then
+        self.key_events.Close = { { Device.input.group.Back } }
+    end
     self.ges_events.Swipe = {
         GestureRange:new{
             ges = "swipe",
@@ -76,10 +79,12 @@ function DiffViewer:buildUI()
     local padding = Size.padding.default
     local inner_width = self.width - padding * 2
 
+    -- Reserve the vertical scrollbar so long lists never need horizontal scrolling.
+    local row_width = inner_width - ScrollableContainer:getScrollbarWidth()
     local function sideBySideValues(local_val, remote_val)
         local separator_width = Size.line.thin
         local gap_width = Size.padding.default
-        local values_width = inner_width - separator_width - gap_width * 2
+        local values_width = row_width - separator_width - gap_width * 2
         local local_width = math.floor(values_width / 2)
         local remote_width = values_width - local_width
         local value_rows = VerticalGroup:new{ align = "left" }
@@ -110,12 +115,12 @@ function DiffViewer:buildUI()
         end
 
         table.insert(value_rows, columns(_("Local:"), _("Cloud:"), key_font))
-        for _, value_row in ipairs(Diff.valueRows(local_val, remote_val)) do
+        for _i, value_row in ipairs(Diff.valueRows(local_val, remote_val)) do
             if value_row.path ~= "" then
                 table.insert(value_rows, TextBoxWidget:new{
                     text = value_row.path,
                     face = key_font,
-                    width = inner_width,
+                    width = row_width,
                 })
             end
             table.insert(value_rows, columns(
@@ -136,7 +141,7 @@ function DiffViewer:buildUI()
 
     -- Summary line
     local n_added, n_removed, n_modified = 0, 0, 0
-    for _, entry in ipairs(self.changes) do
+    for _i, entry in ipairs(self.changes) do
         if entry.status == Diff.ADDED then n_added = n_added + 1
         elseif entry.status == Diff.REMOVED then n_removed = n_removed + 1
         elseif entry.status == Diff.MODIFIED then n_modified = n_modified + 1
@@ -144,15 +149,15 @@ function DiffViewer:buildUI()
     end
     local summary = string.format(_("%d changed: %d ≠ modified, %d ↑ local only, %d ↓ cloud only"),
         #self.changes, n_modified, n_added, n_removed)
-    local summary_widget = TextWidget:new{
+    local summary_widget = TextBoxWidget:new{
         text = summary,
         face = status_font,
-        max_width = inner_width,
+        width = inner_width,
     }
 
     -- Usage hint
     local hint_widget = TextBoxWidget:new{
-        text = _("Tap a row to select: ⬇ Pull = take cloud value · ⬆ Push = send local value"),
+        text = self.hint or _("Tap a row to select: ⬇ Pull = take cloud value · ⬆ Push = send local value"),
         face = text_font,
         width = inner_width,
     }
@@ -177,9 +182,9 @@ function DiffViewer:buildUI()
                 face = key_font,
             },
             TextWidget:new{
-                text = key_display,
+                text = tostring(key_display),
                 face = key_font,
-                max_width = inner_width - Size.padding.large * 6,
+                max_width = row_width - Size.padding.large * 6,
             },
         }
 
@@ -195,13 +200,13 @@ function DiffViewer:buildUI()
                     text = _('Local:') .. '  '
                         .. Categories.formatValue(self.category, entry.key, entry.local_val),
                     face = text_font,
-                    width = inner_width,
+                    width = row_width,
                 },
                 TextBoxWidget:new{
                     text = _('Cloud:') .. '  '
                         .. Categories.formatValue(self.category, entry.key, entry.remote_val),
                     face = text_font,
-                    width = inner_width,
+                    width = row_width,
                 },
             }
         end
@@ -209,7 +214,9 @@ function DiffViewer:buildUI()
         -- Selection indicator
         local sel = self.selections[idx]
         local sel_text
-        if sel == "pull" then
+        if (sel == "pull" and entry.remote_val == nil) or (sel == "push" and entry.local_val == nil) then
+            sel_text = _("No value to copy. This setting will be skipped.")
+        elseif sel == "pull" then
             sel_text = _("⬇ Pull from cloud")
         elseif sel == "push" then
             sel_text = _("⬆ Push to cloud")
@@ -219,7 +226,7 @@ function DiffViewer:buildUI()
         local sel_widget = TextWidget:new{
             text = sel_text,
             face = status_font,
-            max_width = inner_width,
+            max_width = row_width,
             fgcolor = sel and Blitbuffer.COLOR_BLACK or Blitbuffer.COLOR_DARK_GRAY,
         }
 
@@ -233,7 +240,7 @@ function DiffViewer:buildUI()
 
         -- We store the entry index so the tap callback can cycle the selection
         local row_container = InputContainer:new{
-            dimen = Geom:new{ w = inner_width, h = row:getSize().h },
+            dimen = Geom:new{ w = row_width, h = row:getSize().h },
         }
         row_container[1] = row
         row_container._entry_idx = idx
@@ -253,7 +260,7 @@ function DiffViewer:buildUI()
         end
         table.insert(rows, row_container)
         table.insert(rows, LineWidget:new{
-            dimen = Geom:new{ w = inner_width, h = Size.line.thin },
+            dimen = Geom:new{ w = row_width, h = Size.line.thin },
             background = Blitbuffer.COLOR_GRAY,
         })
     end
@@ -365,17 +372,12 @@ end
 
 function DiffViewer:cycleSelection(idx)
     local cur = self.selections[idx]
-    if cur == nil then
-        -- Determine default direction based on entry status
-        local entry = self.changes[idx]
-        if entry.status == Diff.REMOVED then
-            self.selections[idx] = "pull"  -- cloud-only → default pull
-        else
-            self.selections[idx] = "push"  -- local or modified → default push
-        end
-    elseif cur == "push" then
-        self.selections[idx] = "pull"
-    elseif cur == "pull" then
+    local first = self.changes[idx].status == Diff.REMOVED and "pull" or "push"
+    if not cur then
+        self.selections[idx] = first
+    elseif cur == first then
+        self.selections[idx] = first == "pull" and "push" or "pull"
+    else
         self.selections[idx] = nil
     end
     self:refreshUI()

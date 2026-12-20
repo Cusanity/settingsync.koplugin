@@ -52,14 +52,14 @@ local GESTURE_KEY_LABELS = {
 local function formatGestureMap(val)
     if type(val) ~= "table" then return Diff.prettyValue(val) end
     local count = 0
-    for _ in pairs(val) do count = count + 1 end
+    for _i in pairs(val) do count = count + 1 end
     return string.format(_("%d gestures defined"), count)
 end
 
 local function formatCustomMultiswipes(val)
     if type(val) ~= "table" then return Diff.prettyValue(val) end
     local count = 0
-    for _ in pairs(val) do count = count + 1 end
+    for _i in pairs(val) do count = count + 1 end
     return string.format(_("%d custom multiswipes"), count)
 end
 
@@ -384,7 +384,7 @@ end
 local function isVolatileFile(name)
     local stem = name:gsub("%.lua$", "")
     local tail = stem:match("([^_%.%-]+)$") or stem
-    for _, word in ipairs(VOLATILE_FILE_PATTERNS) do
+    for _i, word in ipairs(VOLATILE_FILE_PATTERNS) do
         if tail == word then return true end
     end
     return false
@@ -400,7 +400,7 @@ local function isSettingsDump(path)
     if not f then return false end
     local is_dump = false
     -- Line-wise, so a header comment longer than any fixed read size still parses.
-    for _ = 1, 20 do
+    for _i = 1, 20 do
         local line = f:read("*l")
         if not line then break end
         if line:match("^%s*%-%-%[%[") then break end -- block comment: hand-written source
@@ -453,10 +453,26 @@ end
 function Categories.discoverPluginSettings()
     local found = {}
     local claimed = { [SETTINGS_DIR .. "/settingsync.lua"] = true }
-    for _, cat in ipairs(Categories.ALL) do
+    for _i, cat in ipairs(Categories.ALL) do
         if cat.local_path then claimed[cat.local_path] = true end
     end
     scanPluginSettings(SETTINGS_DIR, "", claimed, found)
+    -- The existing cloud layout flattens subfolders. When two files map
+    -- to one backup we cannot tell which owns the historical contents.
+    local by_name = {}
+    for _i, cat in ipairs(found) do
+        local previous = by_name[cat.remote_name]
+        if previous then
+            previous.ambiguous = true
+            cat.ambiguous = true
+        end
+        by_name[cat.remote_name] = cat
+    end
+    for _i, cat in ipairs(found) do
+        if cat.ambiguous then
+            cat.label = string.format(_("Duplicate backup name: %s"), cat.remote_name)
+        end
+    end
     table.sort(found, function(a, b) return a.label < b.label end)
     return found
 end
@@ -472,7 +488,7 @@ local claimants_cache = {}
 local function claimantsOf(path)
     if not claimants_cache[path] then
         local direct, residual = {}, {}
-        for _, cat in ipairs(Categories.all()) do
+        for _i, cat in ipairs(Categories.all()) do
             if (cat.local_path or READER_SETTINGS) == path then
                 if not cat.residual_of then
                     table.insert(direct, cat)
@@ -493,10 +509,10 @@ local all_cache
 function Categories.all()
     if not all_cache then
         all_cache = {}
-        for _, cat in ipairs(Categories.ALL) do
+        for _i, cat in ipairs(Categories.ALL) do
             table.insert(all_cache, cat)
         end
-        for _, cat in ipairs(Categories.discoverPluginSettings()) do
+        for _i, cat in ipairs(Categories.discoverPluginSettings()) do
             table.insert(all_cache, cat)
         end
     end
@@ -510,17 +526,17 @@ local function claims(category, key)
     end
     if category.key_prefix and type(key) == "string" then
         local prefixes = type(category.key_prefix) == "table" and category.key_prefix or { category.key_prefix }
-        for _, prefix in ipairs(prefixes) do
+        for _i, prefix in ipairs(prefixes) do
             if key:sub(1, #prefix) == prefix then return true end
         end
     end
     if category.key_patterns and type(key) == "string" then
-        for _, pat in ipairs(category.key_patterns) do
+        for _i, pat in ipairs(category.key_patterns) do
             if key:match(pat) then return true end
         end
     end
     if category.keys then
-        for _, k in ipairs(category.keys) do
+        for _i, k in ipairs(category.keys) do
             if k == key then return true end
         end
     end
@@ -536,18 +552,18 @@ end
 --- Exclusion rules only: keys a category claims but must never sync.
 local function isExcluded(category, key)
     if category.exclude_keys then
-        for _, ek in ipairs(category.exclude_keys) do
+        for _i, ek in ipairs(category.exclude_keys) do
             if ek == key then return true end
         end
     end
     if type(key) == "string" then
         if usesSettingKeyNames(category) then
-            for _, pat in ipairs(UNSYNCABLE_KEY_PATTERNS) do
+            for _i, pat in ipairs(UNSYNCABLE_KEY_PATTERNS) do
                 if key:match(pat) then return true end
             end
         end
         if category.exclude_patterns then
-            for _, pat in ipairs(category.exclude_patterns) do
+            for _i, pat in ipairs(category.exclude_patterns) do
                 if key:match(pat) then return true end
             end
         end
@@ -562,12 +578,12 @@ function Categories.owns(category, key)
         local competing = claimantsOf(category.residual_of)
         -- A key another category claims *or* deliberately excludes is not residual --
         -- otherwise excluding a key from its owner would hand it to the catch-all.
-        for _, other in ipairs(competing.direct) do
+        for _i, other in ipairs(competing.direct) do
             if claims(other, key) or isExcluded(other, key) then return false end
         end
         if hasClaimRules(category) then return claims(category, key) end
         -- Last-resort catch-all: yields to any narrower residual category.
-        for _, other in ipairs(competing.residual) do
+        for _i, other in ipairs(competing.residual) do
             if claims(other, key) and not isExcluded(other, key) then return false end
         end
         return true

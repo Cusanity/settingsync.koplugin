@@ -9,7 +9,6 @@ its own copy and can be compared against any other device.
 
 local http = require("socket.http")
 local ltn12 = require("ltn12")
-local socket = require("socket")
 local socketutil = require("socketutil")
 local util = require("util")
 local logger = require("logger")
@@ -23,10 +22,21 @@ function Devices.currentName(plugin_settings)
     return plugin_settings:readSetting("device_name") or Devices.DEFAULT_NAME
 end
 
---- Save the current device name to plugin settings.
+--- A profile occupies one path segment. Spaces inside a name are fine.
+function Devices.isValidName(name)
+    return type(name) == "string" and name:find("%S") ~= nil
+        and name ~= "." and name ~= ".." and not name:find("[/\\%c]")
+end
+
+--- Save the current device name to plugin settings. nil restores the default.
 function Devices.setName(plugin_settings, name)
+    if name ~= nil and not Devices.isValidName(name) then return false end
+    if Devices.currentName(plugin_settings) ~= (name or Devices.DEFAULT_NAME) then
+        plugin_settings:delSetting("last_sync")
+    end
     plugin_settings:saveSetting("device_name", name)
     plugin_settings:flush()
+    return true
 end
 
 --- Build the remote path for a device-specific category file.
@@ -35,44 +45,21 @@ function Devices.remotePath(device_name, remote_name)
     return "devices/" .. device_name .. "/" .. remote_name
 end
 
---- List device names found in the cloud by listing the  devices/  folder.
--- Returns a sorted list of device name strings, or {} on any error.
-function Devices.listFromCloud(server)
-    local WebDavApi = require("webdavapi")
-    local base_url = WebDavApi:getJoinedPath(server.address, server.url or "")
-    local devices_url = WebDavApi:getJoinedPath(base_url, "devices")
-    local ok, items = pcall(
-        WebDavApi.listFolder, WebDavApi,
-        devices_url, server.username, server.password, "")
-    if not ok or type(items) ~= "table" then return {} end
-    local names = {}
-    for _, item in ipairs(items) do
-        if item.type == "folder" or item.is_folder then
-            local name = (item.text or item.name or ""):gsub("/$", "")
-            if name ~= "" and name ~= "." and name ~= ".." then
-                table.insert(names, name)
-            end
-        end
-    end
-    table.sort(names)
-    return names
-end
-
 local PROPFIND_BODY =
     [[<?xml version="1.0"?><a:propfind xmlns:a="DAV:"><a:prop><a:resourcetype/></a:prop></a:propfind>]]
 
-local function trimSlashes(s)
-    return (s:gsub("^/+", ""):gsub("/+$", ""))
+local function decodedPath(url)
+    local path = url:match("^https?://[^/]*(.*)$") or url
+    return (util.urlDecode(path):gsub("^/+", ""):gsub("/+$", ""))
 end
 
---- Depth-1 PROPFIND of `url`, returning { files = {name…}, folders = {name…} }, or nil.
--- WebDavApi:listFolder() cannot answer this: it drops every file KOReader has no reader
--- for, and everything this plugin uploads is a .lua.
+--- Depth-1 PROPFIND returns a listing and a completeness flag, or nil and an HTTP
+-- code on failure. Host listFolder drops unsupported files and hides error codes.
 local function propfindNames(url, user, pass)
     if url:sub(-1) ~= "/" then url = url .. "/" end
     local sink = {}
     socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT)
-    local code, headers = socket.skip(1, http.request{
+    local ok, response, code, headers = pcall(http.request, {
         url      = url,
         method   = "PROPFIND",
         headers  = {
@@ -83,55 +70,86 @@ local function propfindNames(url, user, pass)
         user     = user,
         password = pass,
         source   = ltn12.source.string(PROPFIND_BODY),
-        sink     = ltn12.sink.table(sink),
+        sink     = socketutil.table_sink(sink),
     })
     socketutil:reset_timeout()
-    if headers == nil or type(code) ~= "number" or code < 200 or code > 299 then
-        logger.dbg("SettingSync: PROPFIND failed for", url, code)
-        return nil
+    if not ok or not response or not headers or code ~= 207 then
+        local status = ok and response and type(code) == "number" and code or nil
+        logger.dbg("SettingSync: PROPFIND failed", status or "network error")
+        return nil, status
     end
 
-    local self_path = trimSlashes(util.urlDecode(url:match("^https?://[^/]*(.*)$") or url))
+    local self_path = decodedPath(url)
     local result = { files = {}, folders = {} }
-    for item in table.concat(sink):gmatch("<[^:]*:response[^>]*>(.-)</[^:]*:response>") do
-        local href = item:match("<[^:]*:href[^>]*>(.-)</[^:]*:href>") or ""
-        local path = trimSlashes(util.htmlEntitiesToUtf8(util.urlDecode(href)))
-        local name = path:match("([^/]+)$")
-        -- The collection itself is always part of a Depth-1 response.
-        if name and path ~= self_path then
-            local is_folder = item:find("<[^:]*:collection[^<]*/>")
-                or item:find("<[^:]*:collection>%s*</[^:]*:collection>")
-            table.insert(is_folder and result.folders or result.files, name)
+    -- Servers may use a prefix or a default DAV namespace, and absolute
+    -- URLs or paths. Compare decoded paths so the folder itself never appears.
+    local xml = table.concat(sink):gsub("(<%/?)[%w_.%-]+:", "%1")
+    local complete = xml:find("<multistatus[%s>]") ~= nil and xml:find("</multistatus>") ~= nil
+    local found_self = false
+    for item in xml:gmatch("<response%f[%s>][^>]*>(.-)</response>") do
+        local href = item:match("<href[^>]*>%s*(.-)%s*</href>")
+        local path = href and decodedPath(util.htmlEntitiesToUtf8(href))
+        local is_folder = item:find("<collection[%s/>]")
+        local status = item:match("<status[^>]*>%s*HTTP/[%d.]+%s+(%d%d%d)")
+        if not path or not item:find("<resourcetype[%s/>]") or (status and status:sub(1, 1) ~= "2") then
+            complete = false
+        elseif path == self_path then
+            found_self = is_folder ~= nil
+        else
+            local name = path:sub(#self_path + 2)
+            if path:sub(1, #self_path + 1) == self_path .. "/" and Devices.isValidName(name) then
+                table.insert(is_folder and result.folders or result.files, name)
+            else
+                complete = false
+            end
         end
     end
-    return result
+    return result, complete and found_self
+end
+
+--- Return sorted profile names and whether the list is complete. A missing
+-- devices/ collection is normal before the first upload.
+function Devices.listFromCloud(server)
+    local WebDavApi = require("webdavapi")
+    local base_url = WebDavApi:getJoinedPath(server.address, server.url or "")
+    local url = WebDavApi:getJoinedPath(base_url, "devices")
+    local listing, complete = propfindNames(url, server.username, server.password)
+    if not listing then return {}, complete == 404 end
+    table.sort(listing.folders)
+    return listing.folders, complete
 end
 
 --- List what a device has uploaded, as remote names relative to its folder
 --- ("gestures.lua", "plugin_settings/xray.lua"). Sub-folders are walked
---- within a request budget, so a stray deep tree in the cloud cannot stall the UI.
+--- within a request budget. The second result is false for incomplete counts.
 function Devices.listUploads(server, device_name)
     local WebDavApi = require("webdavapi")
     local base_url = WebDavApi:getJoinedPath(server.address, server.url or "")
     local device_url = WebDavApi:getJoinedPath(base_url, Devices.remotePath(device_name, ""))
 
-    local files, budget = {}, 8
+    local files, budget, complete = {}, 8, true
     local function walk(url, prefix)
-        if budget <= 0 then return end
+        if budget <= 0 then
+            complete = false
+            return
+        end
         budget = budget - 1
-        local listing = propfindNames(url, server.username, server.password)
+        local listing, ok = propfindNames(url, server.username, server.password)
+        if not listing or not ok then complete = false end
         if not listing then return end
         for _, name in ipairs(listing.files) do
-            table.insert(files, prefix .. name)
+            if name:match("%.lua$") then table.insert(files, prefix .. name) end
         end
         for _, name in ipairs(listing.folders) do
-            walk(WebDavApi:getJoinedPath(url, name), prefix .. name .. "/")
+            if prefix ~= "" or name == "plugin_settings" then
+                walk(WebDavApi:getJoinedPath(url, name), prefix .. name .. "/")
+            end
         end
     end
     walk(device_url, "")
 
     table.sort(files)
-    return files
+    return files, complete
 end
 
 return Devices

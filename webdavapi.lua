@@ -84,8 +84,10 @@ function WebDavApi:listFolder(address, user, pass, folder_path)
 
     local items = {}
     for item in res_data:gmatch("<[^:]*:response[^>]*>(.-)</[^:]*:response>") do
-        local item_fullpath = item:match("<[^:]*:href[^>]*>(.*)</[^:]*:href>")
-        local item_name = ffiutil.basename(util.htmlEntitiesToUtf8(util.urlDecode(item_fullpath)))
+        local href = item:match("<[^:]*:href[^>]*>(.-)</[^:]*:href>")
+        if not href then return nil end
+        local item_fullpath = util.urlDecode(util.htmlEntitiesToUtf8(href:match("^https?://[^/]*(.*)$") or href))
+        local item_name = ffiutil.basename(item_fullpath)
         local is_current_dir = self.trim_slashes(self, item_fullpath) == webdav_url_path
         local is_not_collection = item:find("<[^:]*:resourcetype%s*/>") or
                                   item:find("<[^:]*:resourcetype>%s*</[^:]*:resourcetype>")
@@ -112,40 +114,50 @@ function WebDavApi:listFolder(address, user, pass, folder_path)
     return items
 end
 
-function WebDavApi:downloadFile(file_url, user, pass, local_path, progress_callback)
+-- LTN12 closes files at end of stream. A connection can fail before the
+-- source or sink is called, leaving the temporary file open until GC.
+local function transfer(file, request)
     socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT)
-    logger.dbg("WebDavApi: downloading file: ", file_url)
-    local handle = ltn12.sink.file(io.open(local_path, "w"))
+    local called, _, code, headers = pcall(http.request, request)
+    socketutil:reset_timeout()
+    if io.type(file) == "file" then file:close() end
+    if not called then return nil end
+    return code, headers
+end
+
+function WebDavApi:downloadFile(file_url, user, pass, local_path, progress_callback)
+    local file = io.open(local_path, "wb")
+    if not file then return nil end
+    local handle = ltn12.sink.file(file)
     if progress_callback then
         handle = socketutil.chainSinkWithProgressCallback(handle, progress_callback)
     end
-    local code, headers, status = socket.skip(1, http.request {
+    local code, headers = transfer(file, {
         url      = file_url,
         method   = "GET",
         sink     = handle,
         user     = user,
         password = pass,
     })
-    socketutil:reset_timeout()
-    if code ~= 200 then
-        logger.warn("WebDavApi: cannot download file:", status or code)
-        logger.dbg("WebDavApi: Response headers:", headers)
+    if code ~= 200 and code ~= 404 then
+        logger.warn("WebDavApi: cannot download file:", code)
     end
     return code, headers and headers.etag
 end
 
 function WebDavApi:uploadFile(file_url, user, pass, local_path, etag)
-    socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT)
+    local file = io.open(local_path, "rb")
+    if not file then return nil end
     -- If-Match uses strong comparison (RFC 7232 §3.1), so a weak validator
     -- (W/"…", returned e.g. for gzip-compressed responses) can never match and
     -- would 412 forever. Strip the weak prefix; proxies keep the same value.
     if type(etag) == "string" then
         etag = etag:gsub("^%s*[Ww]/", "")
     end
-    local code, _, status = socket.skip(1, http.request{
+    local code = transfer(file, {
         url      = file_url,
         method   = "PUT",
-        source   = ltn12.source.file(io.open(local_path, "r")),
+        source   = ltn12.source.file(file),
         user     = user,
         password = pass,
         headers  = {
@@ -153,11 +165,10 @@ function WebDavApi:uploadFile(file_url, user, pass, local_path, etag)
             ["If-Match"] = etag,
         },
     })
-    socketutil:reset_timeout()
     if type(code) == "number" and code >= 200 and code <= 299 then
         code = 200
     else
-        logger.warn("WebDavApi: cannot upload file:", status or code)
+        logger.warn("WebDavApi: cannot upload file:", code)
     end
     return code
 end
@@ -177,6 +188,8 @@ function WebDavApi:deleteFile(file_url, user, pass)
     logger.warn("WebDavApi: cannot delete file:", status or code)
 end
 
+--- Keep the provider's boolean result, and also expose the HTTP status so
+-- callers can distinguish an existing collection (405) from a failed request.
 function WebDavApi:createFolder(folder_url, user, pass)
     socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT)
     local code, _, status = socket.skip(1, http.request{
@@ -187,9 +200,12 @@ function WebDavApi:createFolder(folder_url, user, pass)
     })
     socketutil:reset_timeout()
     if type(code) == "number" and code >= 200 and code <= 299 then
-        return true
+        return true, code
     end
-    logger.warn("WebDavApi: cannot create folder:", status or code)
+    if code ~= 405 then
+        logger.warn("WebDavApi: cannot create folder:", status or code)
+    end
+    return nil, code
 end
 
 return WebDavApi

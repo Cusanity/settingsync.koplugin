@@ -88,6 +88,14 @@ function Diff.displayValues(local_val, remote_val)
     return local_display or local_val, remote_display or remote_val, structured
 end
 
+-- Plugin settings can mix array positions and named options in the same table.
+local function keyLess(left, right)
+    if type(left) == type(right) and (type(left) == "number" or type(left) == "string") then
+        return left < right
+    end
+    return type(left) .. tostring(left) < type(right) .. tostring(right)
+end
+
 local function sortedUnionKeys(a, b)
     local keys = {}
     local seen = {}
@@ -98,12 +106,7 @@ local function sortedUnionKeys(a, b)
     for key in pairs(b or {}) do
         if not seen[key] then table.insert(keys, key) end
     end
-    table.sort(keys, function(left, right)
-        if type(left) == type(right) and (type(left) == "number" or type(left) == "string") then
-            return left < right
-        end
-        return type(left) .. tostring(left) < type(right) .. tostring(right)
-    end)
+    table.sort(keys, keyLess)
     return keys
 end
 
@@ -134,9 +137,10 @@ local function appendValueRows(rows, local_val, remote_val, path)
             return
         end
         for _, key in ipairs(keys) do
+            -- Each side here is a table or nil. A false leaf is a setting in its own right.
             appendValueRows(rows,
-                local_is_table and local_val[key] or nil,
-                remote_is_table and remote_val[key] or nil,
+                local_val and local_val[key],
+                remote_val and remote_val[key],
                 appendPath(path, key))
         end
         return
@@ -208,7 +212,7 @@ function Diff.compare(local_data, remote_data)
         end
     end
 
-    table.sort(result, function(a, b) return a.key < b.key end)
+    table.sort(result, function(a, b) return keyLess(a.key, b.key) end)
     return result
 end
 
