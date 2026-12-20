@@ -5,7 +5,7 @@ Guidance for AI coding agents working in `settingsync.koplugin`. Read this befor
 ## Global rule: search KOReader core first
 
 Before writing ANY code — a new Lua utility, UI pattern, or API call — **always search
-the sibling `koreader/` folder** for existing implementations.
+the sibling `../koreader/` folder** for existing implementations.
 KOReader ships a large frontend library (`frontend/`, `plugins/`) — reuse its helpers,
 widgets, and conventions rather than reinventing them.
 
@@ -403,9 +403,18 @@ All user-visible strings **must** go through `settingsync_gettext.lua` (aliased 
   Scans every `_()` call in all `.lua` files and verifies each string has a `msgid` entry in
   **both** `l10n/zh_CN/koreader.po` and `l10n/zh_TW/koreader.po`. Exit 0 = clean.
   **Run this after every change that touches a `.lua` file or a `.po` file.**
-- **Manual test**: configure WebDAV on two KOReader instances, change a setting on one,
-  use Compare & Sync on the other, and confirm the diff view correctly shows the changed
-  key and that applying push/pull updates the right file.
+- **Required runtime test for plugin changes** — use the sibling `../koreader/`
+  checkout to build or launch KOReader's emulator. Load the current plugin as
+  `plugins/settingsync.koplugin/` in an isolated test environment and exercise the
+  changed workflow in KOReader itself. Source inspection, mocked widgets and automated
+  tests that import individual KOReader modules do not satisfy this requirement.
+- **Sync test** — use two isolated KOReader instances with the same disposable WebDAV
+  folder and profile. Change a setting on one and run **Sync now**. On the other, open
+  **Advanced → Review and choose each change…**, verify the displayed difference,
+  and apply the pull. Test a push in the reverse direction. Verify the intended local
+  and cloud values, then restart KOReader and confirm the changes persist.
+- Record the KOReader revision, launch command, workflow and observed result. If the
+  emulator cannot run, report the specific blocker and mark runtime testing unverified.
 
 ## Change checklist for agents
 
