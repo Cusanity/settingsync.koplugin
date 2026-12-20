@@ -624,7 +624,7 @@ function SettingSync:showCloudDevices()
                 table.insert(kv_pairs, {
                     name == my_name and string.format(_("%s (this device)"), name) or name,
                     not listed and _("Incomplete listing") or
-                        (#labels > 0 and string.format(_("%d groups"), #labels) or _("nothing uploaded")),
+                        (#labels > 0 and string.format(#labels == 1 and _("%d group") or _("%d groups"), #labels) or _("nothing uploaded")),
                     callback = function()
                         UIManager:show(TextViewer:new{
                             title = name,
@@ -760,15 +760,21 @@ end
 function SettingSync:showResult(result, stopped)
     local text
     if result.failed > 0 then
-        text = string.format(_("Sync incomplete. %d uploaded, %d downloaded. %d group(s) failed, starting with %s. Check the connection, account and settings files, then retry."),
+        text = string.format(result.failed == 1
+            and _("Sync incomplete. %d uploaded, %d downloaded. %d group failed (%s). Check the connection, account and settings files, then retry.")
+            or _("Sync incomplete. %d uploaded, %d downloaded. %d groups failed, starting with %s. Check the connection, account and settings files, then retry."),
             result.uploaded, result.downloaded, result.failed, result.first_failure)
         if result.changed then
             text = text .. "\n" .. _("The backup changed during review. Compare again before applying.")
         end
     elseif stopped then
-        text = string.format(_("Sync stopped. %d uploaded, %d downloaded. %d group(s) still need review."), result.uploaded, result.downloaded, stopped)
+        text = string.format(stopped == 1
+            and _("Sync stopped. %d uploaded, %d downloaded. %d group still needs review.")
+            or _("Sync stopped. %d uploaded, %d downloaded. %d groups still need review."), result.uploaded, result.downloaded, stopped)
     elseif result.skipped > 0 then
-        text = string.format(_("Sync incomplete. %d uploaded, %d downloaded. %d group(s) have skipped changes."),
+        text = string.format(result.skipped == 1
+            and _("Sync incomplete. %d uploaded, %d downloaded. %d group has skipped changes.")
+            or _("Sync incomplete. %d uploaded, %d downloaded. %d groups have skipped changes."),
             result.uploaded, result.downloaded, result.skipped)
     elseif result.smart then
         if not self:saveConfig(function(draft) draft:saveSetting("last_sync", os.time()) end) then
@@ -1071,7 +1077,8 @@ function SettingSync:showDiffChain(items, index, result)
     item.reviewed = true
     UIManager:show(DiffViewer:new{
         diff = item.changes,
-        source_label = item.source.label .. " (" .. #item.changes .. _(" changes") .. ")",
+        source_label = string.format(#item.changes == 1 and _("%s (%d change)") or _("%s (%d changes)"),
+            item.source.label, #item.changes),
         category = item.source,
         on_apply = function(selections)
             self:applyDiffSelections(item, selections, result, #item.changes)
@@ -1190,9 +1197,13 @@ function SettingSync:_doQuickSync(direction)
 
     local text
     if fail_count == 0 then
-        text = string.format(_("Synced %d settings group(s) successfully."), success_count)
+        text = string.format(success_count == 1
+            and _("Synced %d settings group successfully.")
+            or _("Synced %d settings groups successfully."), success_count)
     else
-        text = string.format(_("Synced %d settings group(s), %d failed."), success_count, fail_count)
+        text = string.format(success_count == 1
+            and _("Synced %d settings group, %d failed.")
+            or _("Synced %d settings groups, %d failed."), success_count, fail_count)
     end
     UIManager:show(Notification:new{
         text = text,
@@ -1263,7 +1274,9 @@ function SettingSync:_resolveConflicts(items, conflicts, result)
     local dialog
     dialog = ButtonDialog:new{
         title = string.format(
-            _("%d setting(s) differ between this device and the cloud.\n\nWhich version should be kept?"),
+            #conflicts == 1
+            and _("%d setting differs between this device and the cloud.\n\nWhich version should be kept?")
+            or _("%d settings differ between this device and the cloud.\n\nWhich version should be kept?"),
             #conflicts),
         buttons = {
             {{

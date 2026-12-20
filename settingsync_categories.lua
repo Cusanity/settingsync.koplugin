@@ -53,14 +53,14 @@ local function formatGestureMap(val)
     if type(val) ~= "table" then return Diff.prettyValue(val) end
     local count = 0
     for _i in pairs(val) do count = count + 1 end
-    return string.format(_("%d gestures defined"), count)
+    return string.format(count == 1 and _("%d gesture defined") or _("%d gestures defined"), count)
 end
 
 local function formatCustomMultiswipes(val)
     if type(val) ~= "table" then return Diff.prettyValue(val) end
     local count = 0
     for _i in pairs(val) do count = count + 1 end
-    return string.format(_("%d custom multiswipes"), count)
+    return string.format(count == 1 and _("%d custom multiswipe") or _("%d custom multiswipes"), count)
 end
 
 local GESTURE_VALUE_FORMATTERS = {

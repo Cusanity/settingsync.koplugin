@@ -50,7 +50,8 @@ choose which individual keys to push or pull before applying changes.
   Loads `.po` files from `l10n/` at runtime.
 - `l10n/zh_CN/koreader.po`, `l10n/zh_TW/koreader.po` — Simplified and Traditional Chinese
   translation catalogs.
-- `_meta.lua` — plugin metadata (name / version / description).
+- `_meta.lua` — plugin metadata (fullname / version / description). KOReader derives
+  the plugin ID from the directory. A `name` field here triggers a deprecation warning.
 - `.luacheckrc` — Luacheck config: `std = "luajit"`, `globals = {"G_reader_settings"}`,
   line-length warning 631 suppressed.
 
@@ -408,6 +409,10 @@ All user-visible strings **must** go through `settingsync_gettext.lua` (aliased 
   `plugins/settingsync.koplugin/` in an isolated test environment and exercise the
   changed workflow in KOReader itself. Source inspection, mocked widgets and automated
   tests that import individual KOReader modules do not satisfy this requirement.
+- When automating startup, wait for File Manager to be ready and for any modal
+  dialog (such as CoverBrowser's first-run cache notice) to close before opening
+  Tools. Direct menu callbacks bypass normal input handling and can open a menu
+  behind the dialog. Check `UIManager:getTopmostVisibleWidget()` before capture.
 - **Sync test** — use two isolated KOReader instances with the same disposable WebDAV
   folder and profile. Change a setting on one and run **Sync now**. On the other, open
   **Advanced → Review and choose each change…**, verify the displayed difference,

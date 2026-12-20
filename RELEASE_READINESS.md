@@ -1,6 +1,19 @@
-# SettingSync 0.2.0 release candidate
+# SettingSync release verification
 
-**CONDITIONAL GO for device testing, 2026-12-20.** Public release remains pending the native checks below. No external release or tag was created.
+## 0.2.1 patch candidate · 2026-12-20
+
+Corrected singular and plural counts in the review title, conflict prompt, sync results, profile listings and gesture details. The folder supplies the plugin ID, so the metadata now omits the deprecated name field. Both Chinese catalogs cover all 159 messages. Luacheck passed, all 33 installed regression tests passed and both loopback WebDAV adapters passed. Two assemblies matched SHA-256 `ac68b832568d3cfade03b2624e0078555a295a92e21f486dd3bcac7762ebf81a`.
+
+The first-run overlap seen during 0.2.0 testing was caused by the automation invoking a menu callback while CoverBrowser's modal cache notice was active. Wait for the modal to close before navigating. Leave the host notification and normal user input handling intact.
+
+All six 0.2.1 launches passed with the sibling KOReader frontend at `26bcacf80` and Linux x86_64 native libraries from nightly `abc1062` in a temporary QEMU guest. The SDL emulator used the dummy video driver and captured its framebuffer. No SettingSync metadata warning appeared. All ten screenshots were inspected.
+
+- File Manager ran `./luajit reader.lua /books` at 540 × 720 with separate `KO_HOME` directories sharing a disposable WebDAV profile. The automation waited for the startup dialog on both first launches. Advanced was unobstructed. A uploaded Modern, B reviewed and pulled it, reopened and pushed Letters, then A resolved the conflict with Keep cloud. A reopened with Letters and repeated sync without another upload. The screenshots show “Language (1 change)” and “1 setting differs”.
+- Reader ran `./luajit reader.lua /books/Test.txt` at 1072 × 1448 in Simplified Chinese. A refused connection reported one failed group and left the timestamp unset. The tests invoked native widget callbacks with a preconfigured account. Physical input, e-ink refresh and account entry remain unverified.
+
+## 0.2.0 verification history
+
+The original assessment below preceded the [0.2.0 release](https://github.com/Cusanity/settingsync.koplugin/releases/tag/v0.2.0). Publication was approved with physical device testing outstanding.
 
 ## Release notes and compatibility
 

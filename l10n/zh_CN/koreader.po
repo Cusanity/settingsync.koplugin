@@ -110,13 +110,19 @@ msgstr "正在从云端下载设置…"
 msgid "All settings are in sync!"
 msgstr "所有设置已同步！"
 
-msgid " changes"
-msgstr " 项变更"
+msgid "%s (%d change)"
+msgstr "%s（%d 项变更）"
+
+msgid "%s (%d changes)"
+msgstr "%s（%d 项变更）"
 
 msgid "Sync complete."
 msgstr "同步完成。"
 
-msgid "Sync stopped. %d uploaded, %d downloaded. %d group(s) still need review."
+msgid "Sync stopped. %d uploaded, %d downloaded. %d group still needs review."
+msgstr "同步已停止。已上传 %d 项，已下载 %d 项。还有 %d 个分组待检查。"
+
+msgid "Sync stopped. %d uploaded, %d downloaded. %d groups still need review."
 msgstr "同步已停止。已上传 %d 项，已下载 %d 项。还有 %d 个分组待检查。"
 
 #: main.lua - quick sync
@@ -127,7 +133,10 @@ msgstr "推送"
 msgid "Pull"
 msgstr "拉取"
 
-msgid "Synced %d settings group(s) successfully."
+msgid "Synced %d settings group successfully."
+msgstr "已成功同步 %d 个设置分组。"
+
+msgid "Synced %d settings groups successfully."
 msgstr "已成功同步 %d 个设置分组。"
 
 #: main.lua - sync now
@@ -143,7 +152,10 @@ msgstr "所有内容均已是最新。"
 msgid "Sync complete: %d uploaded, %d downloaded."
 msgstr "同步完成：上传 %d 项，下载 %d 项。"
 
-msgid "%d setting(s) differ between this device and the cloud.\n\nWhich version should be kept?"
+msgid "%d setting differs between this device and the cloud.\n\nWhich version should be kept?"
+msgstr "有 %d 项设置在本设备和云端的值不同。\n\n应保留哪个版本？"
+
+msgid "%d settings differ between this device and the cloud.\n\nWhich version should be kept?"
 msgstr "有 %d 项设置在本设备和云端的值不同。\n\n应保留哪个版本？"
 
 msgid "Keep this device"
@@ -158,7 +170,10 @@ msgstr "逐项选择…"
 msgid "Skip them"
 msgstr "跳过这些项"
 
-msgid "Synced %d settings group(s), %d failed."
+msgid "Synced %d settings group, %d failed."
+msgstr "已同步 %d 个设置分组，%d 个失败。"
+
+msgid "Synced %d settings groups, %d failed."
 msgstr "已同步 %d 个设置分组，%d 个失败。"
 
 #: settingsync_ui.lua - diff viewer
@@ -268,8 +283,14 @@ msgstr "阅读器手势映射"
 msgid "Custom multiswipe gestures"
 msgstr "自定义多重滑动手势"
 
+msgid "%d gesture defined"
+msgstr "已定义 %d 个手势"
+
 msgid "%d gestures defined"
 msgstr "已定义 %d 个手势"
+
+msgid "%d custom multiswipe"
+msgstr "%d 个自定义多重滑动"
 
 msgid "%d custom multiswipes"
 msgstr "%d 个自定义多重滑动"
@@ -313,6 +334,9 @@ msgstr "云端设备"
 
 msgid "%s (this device)"
 msgstr "%s（本设备）"
+
+msgid "%d group"
+msgstr "%d 组"
 
 msgid "%d groups"
 msgstr "%d 组"
@@ -446,13 +470,19 @@ msgstr "无法列出设备。请检查网络连接和账号。"
 msgid "Incomplete listing"
 msgstr "列表不完整"
 
-msgid "Sync incomplete. %d uploaded, %d downloaded. %d group(s) failed, starting with %s. Check the connection, account and settings files, then retry."
+msgid "Sync incomplete. %d uploaded, %d downloaded. %d group failed (%s). Check the connection, account and settings files, then retry."
+msgstr "同步未完成。已上传 %d 项，已下载 %d 项。%d 个分组失败（%s）。请检查网络连接、账号和设置文件后重试。"
+
+msgid "Sync incomplete. %d uploaded, %d downloaded. %d groups failed, starting with %s. Check the connection, account and settings files, then retry."
 msgstr "同步未完成。已上传 %d 项，已下载 %d 项。%d 个分组失败，第一个是%s。请检查网络连接、账号和设置文件后重试。"
 
 msgid "Pull from %s to this device. Push to this device’s backup (%s)."
 msgstr "从 %s 拉取到本机。推送到本机的备份（%s）。"
 
-msgid "Sync incomplete. %d uploaded, %d downloaded. %d group(s) have skipped changes."
+msgid "Sync incomplete. %d uploaded, %d downloaded. %d group has skipped changes."
+msgstr "同步未完成。已上传 %d 项，已下载 %d 项。%d 个分组有跳过的更改。"
+
+msgid "Sync incomplete. %d uploaded, %d downloaded. %d groups have skipped changes."
 msgstr "同步未完成。已上传 %d 项，已下载 %d 项。%d 个分组有跳过的更改。"
 
 msgid "Replace backups in %s with the selected non-empty groups from this device?"

@@ -110,7 +110,7 @@ test("partially failed sync reports successful keys only, retry converges", func
     h.app:syncNow()
     same(h:cloud("A/screen.lua"), { fullscreen = true })
     same(h:cloud("A/language.lua"), { language = "en" })
-    assert(h.dialog.text:find("1 uploaded, 1 downloaded") and h.dialog.text:find("1 group%(s%) failed"))
+    assert(h.dialog.text:find("1 uploaded, 1 downloaded") and h.dialog.text:find("1 group failed"))
     checkReader(h, { night_mode = false, fullscreen = true, language = "en" })
     same(h.app.settings:readSetting("last_sync"), nil)
     h.put_error["A/screen.lua"] = nil
@@ -144,6 +144,42 @@ local function conflicts()
     h.app:syncNow()
     return h
 end
+
+test("one and multiple conflicts use matching titles and review counts", function()
+    local single = Host.new({ language = true }, { duration_format = "modern" },
+        { ["A/language.lua"] = { duration_format = "classic" } })
+    single.app:syncNow()
+    assert(single.dialog.title:find("^1 setting differs "))
+    single:press("Choose for each…")
+    same(single.dialog.source_label, "Language (1 change)")
+    single.dialog:onClose()
+    assert(single.dialog.text:find("1 group still needs review"))
+
+    local multiple = conflicts()
+    assert(multiple.dialog.title:find("^2 settings differ "))
+    multiple:press("Choose for each…")
+    assert(multiple.dialog.source_label:find("(2 changes)", 1, true))
+    multiple.dialog:onSkip()
+    assert(multiple.dialog.text:find("1 group has skipped changes"))
+end)
+
+test("device listings and gestures distinguish one from many", function()
+    local h = Host.new({})
+    local devices = require("settingsync_devices")
+    local listUploads = devices.listUploads
+    devices.listUploads = function(server, name)
+        return name == "A" and { "screen.lua" } or { "screen.lua", "language.lua" }, true
+    end
+    h.app:showCloudDevices()
+    devices.listUploads = listUploads
+    same(h.dialog.kv_pairs[1][2], "1 group")
+    same(h.dialog.kv_pairs[2][2], "2 groups")
+    local format = h.categories.GESTURES.value_formatters
+    same(format.gesture_fm({ tap = true }), "1 gesture defined")
+    same(format.gesture_reader({}), "0 gestures defined")
+    same(format.custom_multiswipes({ "left" }), "1 custom multiswipe")
+    same(format.custom_multiswipes({ "left", "right" }), "2 custom multiswipes")
+end)
 
 test("mixed review keeps both automatic and reviewed changes through restart and repeat sync", function()
     local h = conflicts()
@@ -348,6 +384,7 @@ test("force pull is confirmed, additive and ignores excluded keys from older clo
     same(h.gets, {})
     h.app:quickSync("pull")
     h.dialog.ok_callback()
+    same(h.dialog.text, "Synced 1 settings group successfully.")
     checkReader(h, { night_mode = true, fullscreen = true, screensaver_image = "original" })
     h.app:quickSync("push")
     same(h.puts, {})

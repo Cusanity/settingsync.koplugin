@@ -32,7 +32,8 @@ def verify(root):
             package.loaded.gettext = { current_lang = locale }
             package.loaded.logger = { info = print, dbg = print, err = error }
             local tr = require("settingsync_gettext")
-            assert(require("_meta").version == "0.2.0")
+            local meta = require("_meta")
+            assert(meta.version == "0.2.1" and meta.name == nil and meta.fullname)
             assert((tr("Sync now") == "Sync now") == (locale == "en_US"))
             for id in pairs(tr.translation) do
                 local function formats(s)
